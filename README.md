@@ -70,13 +70,18 @@ Run the full unit and native runner integration suite:
 python -m pytest -v
 ```
 
-Latest local result: **`23 passed in 0.28s`**. Coverage includes:
+Verified locally (`23 passed in 0.28s` on Python `3.10.11`) and in GitHub Actions CPU CI (run `53144489206`, green in `17s`):
 
 | Area | Tests | What Is Verified |
 | :--- | ---: | :--- |
 | Drift math (`gate/drift.py`) | 5 | Identical vectors, spike + top-1 flip, zero vectors, shape mismatch, bad float32 byte alignment |
 | Gate thresholds & CLI (`gate/gate.py`) | 9 | Pass within limits, exit `2` latency, exit `3` drift (`max_abs_err`, cosine, top-1), exit `4` memory, exit `5` bad/missing/negative schema, Markdown table output |
-| C++ runner integration (`ov_ort_runner`) | 9 | End-to-end CPU run & JSON schema, malformed shape fixture (exit `5`), missing model (exit `5`), mismatched `--ref-output` (exit `5`), disabled OpenVINO EP (exit `5`), invalid CLI args (exit `5`) |
+| C++ runner integration (`ov_ort_runner`) | 9 | End-to-end CPU run & JSON schema (tolerance `<= 1e-5`), malformed shape fixture (exit `5`), missing model (exit `5`), mismatched `--ref-output` (exit `5`), disabled OpenVINO EP (exit `5`), invalid CLI args (exit `5`) |
+
+Backend verification matrix:
+- **CPU (`CPUExecutionProvider`)**: Verified locally and in GitHub Actions CI (`pytest` + regression gate).
+- **CUDA (`CUDAExecutionProvider`)**: Verified locally on RTX 4050 (`CUDA 13`) for both `resnet_tiny.onnx` and `ResNet-18` (see Benchmarks above); not run in GitHub Actions because standard runners lack GPUs.
+- **OpenVINO (`OpenVINOExecutionProvider`)**: Compile-time gated (`-DENABLE_OPENVINO=ON`); tested to exit `5` cleanly when disabled. Not yet benchmarked on Intel hardware.
 
 ## Quick Start
 
