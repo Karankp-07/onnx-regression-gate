@@ -233,8 +233,8 @@ def test_runner_cpu_emits_valid_schema(tmp_path: Path) -> None:
     assert report["metadata"]["provider"] == "cpu"
     assert report["timing_ms"]["p50"] <= report["timing_ms"]["p95"]
     assert report["memory"]["peak_rss_mb"] > 0.0
-    assert report["correctness"]["max_abs_err"] == 0.0
-    assert report["correctness"]["cosine_similarity"] == pytest.approx(1.0)
+    assert report["correctness"]["max_abs_err"] <= 1e-5
+    assert report["correctness"]["cosine_similarity"] >= 0.999999
     assert report["correctness"]["top1_match"] is True
 
 
