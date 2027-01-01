@@ -51,14 +51,16 @@ All values below are directly measured from `ov_ort_runner` (ORT `1.32.0`, `warm
 
 Reproducible via `scripts/export_resnet18.py` (exported to `/tmp/ov_bench` so the 45 MB binary is not committed to git).
 
-| Environment / Backend | Load Time (cold) | p50 (ms) | p95 (ms) | Peak RSS (MB) | Max Abs Err | Cosine Sim | Top-1 Match |
+| Environment / Backend | Load Time (cold / warm) | p50 (ms) | p95 (ms) | Peak RSS (MB) | Max Abs Err | Cosine Sim | Top-1 Match |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| Local CPU (`4 threads`) | 61.362 ms | 10.4751 | 10.8913 | 157.89 | 0.0 | 1.000000 | `true` |
-| Local RTX 4050 (`CUDA 13`) | 46.406 ms | 1.7115 | 2.8334 | 908.43 | 1.60e-03 | 0.99999993 | `true` |
+| Local CPU (C++ runner, ORT `1.32.0`, 4 threads) | 61.362 ms / - | 10.4751 | 10.8913 | 157.89 | 0.0 | 1.000000 | `true` |
+| Local RTX 4050 (C++ runner, `CUDA 13`) | 46.406 ms / - | 1.7115 | 2.8334 | 908.43 | 1.60e-03 | 0.99999993 | `true` |
+| Local Intel i7-13700HX (`onnxruntime-openvino 1.23.0`, `cache_dir`) | 180.11 ms / 130.92 ms | 12.5844 | 13.3631 | 400.11 | 2.62e-06 | 1.00000000 | `true` |
 
 Key takeaways:
 - On `resnet_tiny.onnx` (`1x3x16x16`), CUDA kernel launch overhead and host-device transfer dominate `p50`/`p95`, so CPU is faster.
 - On `ResNet-18` (`1x3x224x224`), RTX 4050 CUDA is **6.1x faster on `p50`** (`1.71 ms` vs `10.48 ms`) and **3.8x faster on `p95`** (`2.83 ms` vs `10.89 ms`).
+- Enabling OpenVINO `cache_dir` compiled and cached the graph as a `.blob`, reducing session startup from **`180.11 ms` to `130.92 ms` (1.38x faster)** with `2.62e-06` drift vs. `CPUExecutionProvider`.
 - `ResNet-18` shows real cross-backend numerical drift (`max_abs_err = 1.60e-03`) between CPU and cuDNN kernels, still well within the `1e-2` gate threshold with `0.99999993` cosine similarity and matching top-1 class.
 - CUDA/cuDNN context allocation accounts for the ~`880-908 MB` host RSS.
 
@@ -80,8 +82,8 @@ Verified locally (`23 passed in 0.28s` on Python `3.10.11`) and in GitHub Action
 
 Backend verification matrix:
 - **CPU (`CPUExecutionProvider`)**: Verified locally and in GitHub Actions CI (`pytest` + regression gate).
-- **CUDA (`CUDAExecutionProvider`)**: Verified locally on RTX 4050 (`CUDA 13`) for both `resnet_tiny.onnx` and `ResNet-18` (see Benchmarks above); not run in GitHub Actions because standard runners lack GPUs.
-- **OpenVINO (`OpenVINOExecutionProvider`)**: Compile-time gated (`-DENABLE_OPENVINO=ON`); tested to exit `5` cleanly when disabled. Not yet benchmarked on Intel hardware.
+- **CUDA (`CUDAExecutionProvider`)**: Verified locally on RTX 4050 (`CUDA 13`) via the C++ runner for both `resnet_tiny.onnx` and `ResNet-18`; not run in GitHub Actions because standard runners lack GPUs.
+- **OpenVINO (`OpenVINOExecutionProvider`)**: Compile-time gated (`-DENABLE_OPENVINO=ON`) in the C++ runner (tested to exit `5` cleanly when disabled). Cold vs. warm `cache_dir` startup and drift were benchmarked locally on Intel Core i7-13700HX via `onnxruntime-openvino 1.23.0` (`openvino 2026.4.1`).
 
 ## Quick Start
 
@@ -240,6 +242,6 @@ tests/
 
 ## Notes
 
-- OpenVINO EP is compile-time gated (`-DENABLE_OPENVINO=ON`) and not yet benchmarked on Intel hardware.
+- OpenVINO EP in the C++ runner is compile-time gated (`-DENABLE_OPENVINO=ON`); the OpenVINO benchmark above was executed via `onnxruntime-openvino 1.23.0` on Intel Core i7-13700HX.
 - On shared CI runners, microsecond-scale `p95` timing for tiny models varies across VM SKUs. `gate.yml` compares against `baseline_ci_cpu.json` with `--max-latency-ratio 2.0`, while `gate/gate.py` defaults to `1.15` for dedicated hardware.
 - Large benchmark weights (`ResNet-18`, 45 MB) are generated via `scripts/export_resnet18.py` rather than committed, keeping repository clones and CI fast.
