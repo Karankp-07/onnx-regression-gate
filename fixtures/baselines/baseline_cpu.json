@@ -1,0 +1,26 @@
+{
+  "metadata": {
+    "model": "resnet_tiny.onnx",
+    "provider": "cpu",
+    "ort_version": "1.32.0",
+    "cache_enabled": false,
+    "threads": 4,
+    "warmup_iters": 10,
+    "timed_iters": 100
+  },
+  "timing_ms": {
+    "load_cold": 2.726,
+    "load_warm": null,
+    "p50": 0.0126,
+    "p95": 0.0142
+  },
+  "memory": {
+    "peak_rss_mb": 35.02
+  },
+  "correctness": {
+    "max_abs_err": null,
+    "cosine_similarity": null,
+    "top1_match": null
+  },
+  "status": "OK"
+}
