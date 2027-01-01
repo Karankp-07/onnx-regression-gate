@@ -63,6 +63,11 @@ vcpkg_installed/
 # debug information files
 *.dwo
 
+# Python cache & pytest
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
 # test output & cache
 Testing/
 .cache/
