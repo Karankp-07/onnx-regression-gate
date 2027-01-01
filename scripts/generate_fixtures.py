@@ -69,13 +69,18 @@ def generate_inputs(inputs_dir: Path) -> None:
     sample = rng.standard_normal((1, 3, 16, 16), dtype=np.float32)
     sample.tofile(inputs_dir / "sample_01.bin")
 
+    # Wrong element count (16 instead of 768) for controlled exit-code-5 validation.
+    malformed = np.zeros((1, 16), dtype=np.float32)
+    malformed.tofile(inputs_dir / "malformed_shape.bin")
+
 
 def main() -> None:
     model_path = MODELS_DIR / "resnet_tiny.onnx"
     build_tiny_residual_model(model_path)
     generate_inputs(INPUTS_DIR)
-    print(f"Generated model: {model_path}")
-    print(f"Generated input: {INPUTS_DIR / 'sample_01.bin'}")
+    print(f"Generated model:     {model_path}")
+    print(f"Generated input:     {INPUTS_DIR / 'sample_01.bin'}")
+    print(f"Generated malformed: {INPUTS_DIR / 'malformed_shape.bin'}")
 
 
 if __name__ == "__main__":

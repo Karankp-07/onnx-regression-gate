@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -151,3 +152,50 @@ def test_gate_cli_malformed_and_missing(tmp_path: Path) -> None:
 
     assert gate_main(["--baseline", str(base_path), "--candidate", str(bad_path)]) == EXIT_MALFORMED_INPUT
     assert gate_main(["--baseline", str(tmp_path / "missing.json"), "--candidate", str(base_path)]) == EXIT_MALFORMED_INPUT
+
+
+def test_runner_malformed_shape_fixture_exits_5() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    runner = repo_root / "build" / "ov_ort_runner"
+    if not runner.is_file():
+        pytest.skip("ov_ort_runner binary not built")
+
+    proc = subprocess.run(
+        [
+            str(runner),
+            "--model", str(repo_root / "fixtures" / "models" / "resnet_tiny.onnx"),
+            "--input", str(repo_root / "fixtures" / "inputs" / "malformed_shape.bin"),
+            "--provider", "cpu",
+            "--out", str(repo_root / "build" / "should_not_exist.json"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == EXIT_MALFORMED_INPUT
+    assert "Input shape mismatch" in proc.stderr
+
+
+def test_runner_openvino_flag_gated_exits_5() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    runner = repo_root / "build" / "ov_ort_runner"
+    if not runner.is_file():
+        pytest.skip("ov_ort_runner binary not built")
+
+    proc = subprocess.run(
+        [
+            str(runner),
+            "--model", str(repo_root / "fixtures" / "models" / "resnet_tiny.onnx"),
+            "--input", str(repo_root / "fixtures" / "inputs" / "sample_01.bin"),
+            "--provider", "openvino",
+            "--cache-dir", str(repo_root / "build" / "test_ov_cache"),
+            "--out", str(repo_root / "build" / "should_not_exist_ov.json"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == EXIT_OK:
+        pytest.skip("ov_ort_runner was built with OpenVINO enabled")
+    assert proc.returncode == EXIT_MALFORMED_INPUT
+    assert "OpenVINO Execution Provider is disabled" in proc.stderr
