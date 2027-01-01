@@ -1,6 +1,6 @@
-# OV-ORT Gate
+# onnx-regression-gate
 
-[![OV-ORT Gate](https://github.com/Karankp-07/onnx-regression-gate/actions/workflows/gate.yml/badge.svg)](https://github.com/Karankp-07/onnx-regression-gate/actions/workflows/gate.yml)
+[![onnx-regression-gate](https://github.com/Karankp-07/onnx-regression-gate/actions/workflows/gate.yml/badge.svg)](https://github.com/Karankp-07/onnx-regression-gate/actions/workflows/gate.yml)
 
 Cross-runtime validation and regression harness for ONNX models. Runs a native C++ ONNX Runtime runner (CPU, optional CUDA, optional OpenVINO EP) with warmup-adjusted latency and peak RSS capture, then compares candidate JSON reports against a committed baseline to fail pull requests on numerical drift, latency regressions, or memory spikes.
 
