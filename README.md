@@ -1,6 +1,23 @@
 # OV-ORT Gate
 
+[![OV-ORT Gate](https://github.com/Karankp-07/onnx-regression-gate/actions/workflows/gate.yml/badge.svg)](https://github.com/Karankp-07/onnx-regression-gate/actions/workflows/gate.yml)
+
 Cross-runtime validation and regression harness for ONNX models. Runs a native C++ ONNX Runtime runner (CPU, optional CUDA, optional OpenVINO EP) with warmup-adjusted latency and peak RSS capture, then compares candidate JSON reports against a committed baseline to fail pull requests on numerical drift, latency regressions, or memory spikes.
+
+## Measured Results (`resnet_tiny.onnx`, `[1, 3, 16, 16]`)
+
+All values below are directly measured from `ov_ort_runner` (ORT `1.32.0`, `warmup=10`, `iters=100`, `threads=4`) and compared against the golden FP32 CPU output tensor (`fixtures/inputs/ref_output_cpu.bin`):
+
+| Environment / Backend | Load Time (cold) | p50 (ms) | p95 (ms) | Peak RSS (MB) | Max Abs Err | Cosine Sim | Top-1 Match |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Local CPU (`baseline_cpu.json`) | 2.726 ms | 0.0126 | 0.0142 | 35.02 | 0.0 | 1.000000 | `true` |
+| GitHub Actions `ubuntu-latest` CPU (run `53142932058`) | - | 0.0260 | 0.0304 | 29.60 | 1.12e-08 | 1.000000 | `true` |
+| Local RTX 4050 (`CUDA 13`) | 75.126 ms | 0.0379 | 0.0838 | 880.01 | 1.68e-08 | 1.000000 | `true` |
+
+Notes on the numbers:
+- Cross-runtime numerical agreement holds to ~`1.7e-8` across local CPU, cloud CI CPU, and RTX 4050 CUDA.
+- For this small `1x3x16x16` model, CUDA kernel launch overhead and host-device transfer dominate `p50`/`p95`, and CUDA/cuDNN context setup accounts for the ~`880 MB` host RSS.
+- OpenVINO EP is compile-time gated (`-DENABLE_OPENVINO=ON`) and not yet benchmarked on Intel hardware.
 
 ## Architecture
 
@@ -99,6 +116,18 @@ python scripts/generate_fixtures.py
 ```
 
 Pass `--provider cuda` (when built with `-DENABLE_CUDA=ON`) or `--provider openvino --cache-dir .ov_cache` (when built with `-DENABLE_OPENVINO=ON`).
+
+If you use CUDA libraries installed via Python wheels (without a system CUDA Toolkit on `PATH`), point `LD_LIBRARY_PATH` at those libraries before running `--provider cuda`:
+
+```bash
+NV_LIBS=$(python -c "import glob, os, site; sp=site.getsitepackages()[0]; print(':'.join(sorted(glob.glob(os.path.join(sp, 'nvidia', '*', 'lib')))))")
+LD_LIBRARY_PATH="$NV_LIBS" ./build/ov_ort_runner \
+  --model fixtures/models/resnet_tiny.onnx \
+  --input fixtures/inputs/sample_01.bin \
+  --provider cuda \
+  --ref-output fixtures/inputs/ref_output_cpu.bin \
+  --out candidate_cuda.json
+```
 
 ### 3. Run the Regression Gate
 
