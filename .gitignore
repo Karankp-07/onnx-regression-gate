@@ -66,3 +66,8 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+.ov_cache/
+candidate.json
+
+# local reference spec PDF
+OV-ORT Gate — Project Specification & Build Reference.pdf
