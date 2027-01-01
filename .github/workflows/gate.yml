@@ -75,5 +75,6 @@ jobs:
             --ref-output fixtures/inputs/ref_output_cpu.bin \
             --out candidate.json
           python -m gate.gate \
-            --baseline fixtures/baselines/baseline_cpu.json \
-            --candidate candidate.json | tee -a "$GITHUB_STEP_SUMMARY"
+            --baseline fixtures/baselines/baseline_ci_cpu.json \
+            --candidate candidate.json \
+            --max-latency-ratio 2.0 | tee -a "$GITHUB_STEP_SUMMARY"
