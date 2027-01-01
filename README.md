@@ -4,9 +4,11 @@
 
 Cross-runtime validation and regression harness for ONNX models. Runs a native C++ ONNX Runtime runner (CPU, optional CUDA, optional OpenVINO EP) with warmup-adjusted latency and peak RSS capture, then compares candidate JSON reports against a committed baseline to fail pull requests on numerical drift, latency regressions, or memory spikes.
 
-## Measured Results (`resnet_tiny.onnx`, `[1, 3, 16, 16]`)
+## Measured Results
 
-All values below are directly measured from `ov_ort_runner` (ORT `1.32.0`, `warmup=10`, `iters=100`, `threads=4`) and compared against the golden FP32 CPU output tensor (`fixtures/inputs/ref_output_cpu.bin`):
+All values below are directly measured from `ov_ort_runner` (ORT `1.32.0`, `warmup=10`, `threads=4`) and compared against the golden FP32 CPU output tensor from the same model.
+
+### CI Smoke Model (`resnet_tiny.onnx`, `[1, 3, 16, 16]`, `iters=100`)
 
 | Environment / Backend | Load Time (cold) | p50 (ms) | p95 (ms) | Peak RSS (MB) | Max Abs Err | Cosine Sim | Top-1 Match |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
@@ -14,9 +16,18 @@ All values below are directly measured from `ov_ort_runner` (ORT `1.32.0`, `warm
 | GitHub Actions `ubuntu-latest` CPU (run `53142932058`) | - | 0.0260 | 0.0304 | 29.60 | 1.12e-08 | 1.000000 | `true` |
 | Local RTX 4050 (`CUDA 13`) | 75.126 ms | 0.0379 | 0.0838 | 880.01 | 1.68e-08 | 1.000000 | `true` |
 
-Notes on the numbers:
-- Cross-runtime numerical agreement holds to ~`1.7e-8` across local CPU, cloud CI CPU, and RTX 4050 CUDA.
-- For this small `1x3x16x16` model, CUDA kernel launch overhead and host-device transfer dominate `p50`/`p95`, and CUDA/cuDNN context setup accounts for the ~`880 MB` host RSS.
+### Real-World Model (`ResNet-18`, `[1, 3, 224, 224]`, `iters=50`, exported locally, not committed)
+
+| Environment / Backend | Load Time (cold) | p50 (ms) | p95 (ms) | Peak RSS (MB) | Max Abs Err | Cosine Sim | Top-1 Match |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Local CPU (`4 threads`) | 61.362 ms | 10.4751 | 10.8913 | 157.89 | 0.0 | 1.000000 | `true` |
+| Local RTX 4050 (`CUDA 13`) | 46.406 ms | 1.7115 | 2.8334 | 908.43 | 1.60e-03 | 0.99999993 | `true` |
+
+Key observations:
+- On `resnet_tiny.onnx` (`1x3x16x16`), CUDA kernel launch overhead and host-device transfer dominate `p50`/`p95`, so CPU is faster.
+- On `ResNet-18` (`1x3x224x224`), RTX 4050 CUDA is **6.1x faster on `p50`** (`1.71 ms` vs `10.48 ms`) and **3.8x faster on `p95`** (`2.83 ms` vs `10.89 ms`).
+- `ResNet-18` exhibits real cross-backend numerical difference (`max_abs_err = 1.60e-03`) between CPU and cuDNN kernels, still well within the `1e-2` gate threshold with `0.99999993` cosine similarity and matching top-1 class.
+- CUDA/cuDNN context allocation accounts for the ~`880-908 MB` host RSS.
 - OpenVINO EP is compile-time gated (`-DENABLE_OPENVINO=ON`) and not yet benchmarked on Intel hardware.
 
 ## Why / Where It's Used
