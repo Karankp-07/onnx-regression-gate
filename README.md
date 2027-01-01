@@ -19,7 +19,26 @@ Notes on the numbers:
 - For this small `1x3x16x16` model, CUDA kernel launch overhead and host-device transfer dominate `p50`/`p95`, and CUDA/cuDNN context setup accounts for the ~`880 MB` host RSS.
 - OpenVINO EP is compile-time gated (`-DENABLE_OPENVINO=ON`) and not yet benchmarked on Intel hardware.
 
+## Why / Where It's Used
+
+In ML deployment pipelines, runtime upgrades, quantization (`FP32` to `FP16`/`INT8`), or switching hardware backends (CPU, CUDA, OpenVINO) rarely crash loudly. Instead, they cause two silent failures:
+
+- **Numerical drift:** Changed kernels, graph fusions, or rounding rules return valid tensor shapes with degraded predictions.
+- **Latency or memory regressions:** Unintended CPU fallbacks, missed cache reuse, or driver updates spike `p95` latency or peak RSS without breaking API contracts.
+
+Use this harness in CI/CD (GitHub Actions, GitLab CI, nightly hardware runners) to gate model exports, runtime upgrades, and backend changes before merging to production.
+
 ## Architecture
+
+```mermaid
+flowchart LR
+    M["Model (.onnx) + Input (.bin)"] --> R["C++ Runner (ov_ort_runner)"]
+    R -->|"CPU / CUDA / OpenVINO EP"| W["Warmup (10) + Timed Loop (100)"]
+    W -->|"p50, p95, peak RSS, drift"| J["candidate.json"]
+    B["baseline.json"] --> G["gate.py"]
+    J --> G
+    G -->|"Exit 0 / 2 / 3 / 4 / 5"| CI["CI Pass / Fail + Diff Table"]
+```
 
 Each run executes a four-stage pipeline:
 
