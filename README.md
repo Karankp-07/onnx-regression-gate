@@ -1,2 +1,163 @@
-# onnx-regression-gate
-C++/Python CI harness to benchmark ONNX Runtime &amp; OpenVINO execution providers and fail pull requests on latency or numerical-drift regressions.
+# OV-ORT Gate
+
+Cross-runtime validation and regression harness for ONNX models. Runs a native C++ ONNX Runtime runner (CPU, optional CUDA, optional OpenVINO EP) with warmup-adjusted latency and peak RSS capture, then compares candidate JSON reports against a committed baseline to fail pull requests on numerical drift, latency regressions, or memory spikes.
+
+## Architecture
+
+Each run executes a four-stage pipeline:
+
+1. **Session & Backend Setup (`runner/main.cpp`)**: Loads the target `.onnx` model on `cpu`, `cuda`, or `openvino`. Optional backends are compile-time gated (`-DENABLE_CUDA=ON`, `-DENABLE_OPENVINO=ON`) so CPU-only CI builds cleanly without vendor SDKs. When OpenVINO `cache_dir` is enabled, cold and warm load times are recorded separately.
+2. **Warmup & Timed Loop (`runner/metrics.hpp`)**: Runs unmeasured warmup iterations (default `10`), then `N` timed iterations (default `100`) using `std::chrono::steady_clock` (monotonic). Computes `p50`, `p95`, and process peak RSS (`getrusage`). No Python runtime loop runs during timed inference.
+3. **Numerical Drift Check (`runner/metrics.hpp`, `gate/drift.py`)**: Compares candidate output tensors against a golden FP32 CPU reference using:
+   - `max_abs_err`: `max_i |y_i - y_hat_i|`
+   - `cosine_similarity`: `(y . y_hat) / (||y||_2 * ||y_hat||_2)`
+   - `top1_match` / `topk_match`: predicted class agreement
+4. **JSON Regression Gate (`gate/gate.py`)**: Compares `candidate.json` against `baseline.json`, prints a Markdown diff table, and exits with a deterministic code.
+
+## Repository Layout
+
+```text
+CMakeLists.txt                       # C++17 build; optional CUDA/OpenVINO flags
+runner/
+  main.cpp                           # CLI, EP setup, warmup/timed loop, JSON report
+  metrics.hpp                        # Monotonic timer, percentiles, peak RSS, drift math
+gate/
+  gate.py                            # Baseline vs candidate diff & exit-code gate
+  drift.py                           # Float32 tensor loader & drift formulas
+scripts/
+  generate_fixtures.py               # Deterministic onnx + input/malformed generators
+fixtures/
+  models/resnet_tiny.onnx            # Small residual Conv/Add/Relu/GAP/Gemm model
+  inputs/sample_01.bin               # Golden float32 input [1,3,16,16]
+  inputs/malformed_shape.bin         # Intentionally wrong element count [1,16]
+  inputs/ref_output_cpu.bin          # Golden CPU float32 output [1,10]
+  baselines/baseline_cpu.json        # Reference CPU metrics report
+tests/
+  test_gate.py                       # Unit & runner integration tests
+.github/workflows/gate.yml           # CPU-only GitHub Actions CI workflow
+```
+
+## Build
+
+Requires CMake >= 3.16, a C++17 compiler, and the ONNX Runtime C++ SDK.
+
+```bash
+# CPU-only (matches CI)
+cmake -B build \
+  -DONNXRUNTIME_ROOT=/path/to/onnxruntime-linux-x64-1.32.0 \
+  -DENABLE_CUDA=OFF \
+  -DENABLE_OPENVINO=OFF
+cmake --build build -j
+
+# With CUDA Execution Provider
+cmake -B build \
+  -DONNXRUNTIME_ROOT=/path/to/onnxruntime-linux-x64-gpu_cuda13-1.32.0 \
+  -DENABLE_CUDA=ON
+cmake --build build -j
+
+# With OpenVINO Execution Provider
+cmake -B build \
+  -DONNXRUNTIME_ROOT=/path/to/onnxruntime-with-openvino \
+  -DENABLE_OPENVINO=ON
+cmake --build build -j
+```
+
+## Usage
+
+### 1. Generate Fixtures (Optional)
+
+Fixtures are already committed. To regenerate them deterministically (requires `onnx` and `numpy`):
+
+```bash
+python scripts/generate_fixtures.py
+```
+
+### 2. Run the C++ Runner
+
+```bash
+# Capture CPU baseline + golden output tensor
+./build/ov_ort_runner \
+  --model fixtures/models/resnet_tiny.onnx \
+  --input fixtures/inputs/sample_01.bin \
+  --provider cpu \
+  --warmup 10 \
+  --iters 100 \
+  --threads 4 \
+  --dump-output fixtures/inputs/ref_output_cpu.bin \
+  --out fixtures/baselines/baseline_cpu.json
+
+# Run candidate check against golden output
+./build/ov_ort_runner \
+  --model fixtures/models/resnet_tiny.onnx \
+  --input fixtures/inputs/sample_01.bin \
+  --provider cpu \
+  --warmup 10 \
+  --iters 100 \
+  --threads 4 \
+  --ref-output fixtures/inputs/ref_output_cpu.bin \
+  --out candidate.json
+```
+
+Pass `--provider cuda` (when built with `-DENABLE_CUDA=ON`) or `--provider openvino --cache-dir .ov_cache` (when built with `-DENABLE_OPENVINO=ON`).
+
+### 3. Run the Regression Gate
+
+```bash
+python -m gate.gate \
+  --baseline fixtures/baselines/baseline_cpu.json \
+  --candidate candidate.json
+```
+
+### 4. Run Tests
+
+```bash
+python -m pytest -v
+```
+
+## JSON Report Schema
+
+```json
+{
+  "metadata": {
+    "model": "resnet_tiny.onnx",
+    "provider": "cpu",
+    "ort_version": "1.32.0",
+    "cache_enabled": false,
+    "threads": 4,
+    "warmup_iters": 10,
+    "timed_iters": 100
+  },
+  "timing_ms": {
+    "load_cold": 0.0,
+    "load_warm": null,
+    "p50": 0.0,
+    "p95": 0.0
+  },
+  "memory": {
+    "peak_rss_mb": 0.0
+  },
+  "correctness": {
+    "max_abs_err": null,
+    "cosine_similarity": null,
+    "top1_match": null
+  },
+  "status": "OK"
+}
+```
+
+When `--ref-output` is omitted, the `correctness` fields are emitted as `null`.
+
+## Exit Codes & Default Thresholds
+
+| Check | Default Threshold | Exit Code | Meaning |
+| :--- | :--- | ---: | :--- |
+| Pass | All checks within limits | `0` | No regression detected |
+| Latency regression | `p95 <= baseline * 1.15` | `2` | Tail latency regressed beyond 15% |
+| Numerical drift | `max_abs_err <= 1e-2`, `cosine_similarity >= 0.999`, `top1_match == true` | `3` | Output drifted from golden reference |
+| Memory spike | `peak_rss_mb <= baseline * 1.25` | `4` | Peak host RSS grew beyond 25% |
+| Malformed input | Invalid shape, missing file, bad JSON, disabled EP | `5` | Controlled validation failure |
+
+## Notes
+
+- On shared CI runners, microsecond-scale timings for tiny models can exceed a tight 15% p95 margin compared to a local baseline. Override tolerances with `--max-latency-ratio` / `--max-rss-ratio` only when intentionally calibrating for a specific runner class.
+- CUDA and OpenVINO execution paths are optional and only execute when compiled with their respective CMake flags and run on matching hardware.
