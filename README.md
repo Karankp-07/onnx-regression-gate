@@ -4,35 +4,9 @@
 
 Cross-runtime validation and regression harness for ONNX models. Runs a native C++ ONNX Runtime runner (CPU, optional CUDA, optional OpenVINO EP) with warmup-adjusted latency and peak RSS capture, then compares candidate JSON reports against a committed baseline to fail pull requests on numerical drift, latency regressions, or memory spikes.
 
-## Measured Results
-
-All values below are directly measured from `ov_ort_runner` (ORT `1.32.0`, `warmup=10`, `threads=4`) and compared against the golden FP32 CPU output tensor from the same model.
-
-### CI Smoke Model (`resnet_tiny.onnx`, `[1, 3, 16, 16]`, `iters=100`)
-
-| Environment / Backend | Load Time (cold) | p50 (ms) | p95 (ms) | Peak RSS (MB) | Max Abs Err | Cosine Sim | Top-1 Match |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| Local CPU (`baseline_cpu.json`) | 2.726 ms | 0.0126 | 0.0142 | 35.02 | 0.0 | 1.000000 | `true` |
-| GitHub Actions `ubuntu-latest` CPU (run `53142932058`) | - | 0.0260 | 0.0304 | 29.60 | 1.12e-08 | 1.000000 | `true` |
-| Local RTX 4050 (`CUDA 13`) | 75.126 ms | 0.0379 | 0.0838 | 880.01 | 1.68e-08 | 1.000000 | `true` |
-
-### Real-World Model (`ResNet-18`, `[1, 3, 224, 224]`, `iters=50`, exported locally, not committed)
-
-| Environment / Backend | Load Time (cold) | p50 (ms) | p95 (ms) | Peak RSS (MB) | Max Abs Err | Cosine Sim | Top-1 Match |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| Local CPU (`4 threads`) | 61.362 ms | 10.4751 | 10.8913 | 157.89 | 0.0 | 1.000000 | `true` |
-| Local RTX 4050 (`CUDA 13`) | 46.406 ms | 1.7115 | 2.8334 | 908.43 | 1.60e-03 | 0.99999993 | `true` |
-
-Key observations:
-- On `resnet_tiny.onnx` (`1x3x16x16`), CUDA kernel launch overhead and host-device transfer dominate `p50`/`p95`, so CPU is faster.
-- On `ResNet-18` (`1x3x224x224`), RTX 4050 CUDA is **6.1x faster on `p50`** (`1.71 ms` vs `10.48 ms`) and **3.8x faster on `p95`** (`2.83 ms` vs `10.89 ms`).
-- `ResNet-18` exhibits real cross-backend numerical difference (`max_abs_err = 1.60e-03`) between CPU and cuDNN kernels, still well within the `1e-2` gate threshold with `0.99999993` cosine similarity and matching top-1 class.
-- CUDA/cuDNN context allocation accounts for the ~`880-908 MB` host RSS.
-- OpenVINO EP is compile-time gated (`-DENABLE_OPENVINO=ON`) and not yet benchmarked on Intel hardware.
-
 ## Why / Where It's Used
 
-In ML deployment pipelines, runtime upgrades, quantization (`FP32` to `FP16`/`INT8`), or switching hardware backends (CPU, CUDA, OpenVINO) rarely crash loudly. Instead, they cause two silent failures:
+In ML deployment pipelines, runtime upgrades, quantization (`FP32` to `FP16`/`INT8`), or backend switches (CPU, CUDA, OpenVINO) rarely crash loudly. Instead, they cause two silent failures:
 
 - **Numerical drift:** Changed kernels, graph fusions, or rounding rules return valid tensor shapes with degraded predictions.
 - **Latency or memory regressions:** Unintended CPU fallbacks, missed cache reuse, or driver updates spike `p95` latency or peak RSS without breaking API contracts.
@@ -61,30 +35,52 @@ Each run executes a four-stage pipeline:
    - `top1_match` / `topk_match`: predicted class agreement
 4. **JSON Regression Gate (`gate/gate.py`)**: Compares `candidate.json` against `baseline.json`, prints a Markdown diff table, and exits with a deterministic code.
 
-## Repository Layout
+## Benchmarks
 
-```text
-CMakeLists.txt                       # C++17 build; optional CUDA/OpenVINO flags
-runner/
-  main.cpp                           # CLI, EP setup, warmup/timed loop, JSON report
-  metrics.hpp                        # Monotonic timer, percentiles, peak RSS, drift math
-gate/
-  gate.py                            # Baseline vs candidate diff & exit-code gate
-  drift.py                           # Float32 tensor loader & drift formulas
-scripts/
-  generate_fixtures.py               # Deterministic onnx + input/malformed generators
-fixtures/
-  models/resnet_tiny.onnx            # Small residual Conv/Add/Relu/GAP/Gemm model
-  inputs/sample_01.bin               # Golden float32 input [1,3,16,16]
-  inputs/malformed_shape.bin         # Intentionally wrong element count [1,16]
-  inputs/ref_output_cpu.bin          # Golden CPU float32 output [1,10]
-  baselines/baseline_cpu.json        # Reference CPU metrics report
-tests/
-  test_gate.py                       # Unit & runner integration tests
-.github/workflows/gate.yml           # CPU-only GitHub Actions CI workflow
+All values below are directly measured from `ov_ort_runner` (ORT `1.32.0`, `warmup=10`, `threads=4`) and compared against the golden FP32 CPU output tensor from the same model.
+
+### CI Smoke Model (`resnet_tiny.onnx`, `[1, 3, 16, 16]`, `iters=100`)
+
+| Environment / Backend | Load Time (cold) | p50 (ms) | p95 (ms) | Peak RSS (MB) | Max Abs Err | Cosine Sim | Top-1 Match |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Local CPU (`baseline_cpu.json`) | 2.726 ms | 0.0126 | 0.0142 | 35.02 | 0.0 | 1.000000 | `true` |
+| GitHub Actions `ubuntu-latest` CPU (run `53142932058`) | - | 0.0260 | 0.0304 | 29.60 | 1.12e-08 | 1.000000 | `true` |
+| Local RTX 4050 (`CUDA 13`) | 75.126 ms | 0.0379 | 0.0838 | 880.01 | 1.68e-08 | 1.000000 | `true` |
+
+### Real-World Model (`ResNet-18`, `[1, 3, 224, 224]`, `iters=50`)
+
+Reproducible via `scripts/export_resnet18.py` (exported to `/tmp/ov_bench` so the 45 MB binary is not committed to git).
+
+| Environment / Backend | Load Time (cold) | p50 (ms) | p95 (ms) | Peak RSS (MB) | Max Abs Err | Cosine Sim | Top-1 Match |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Local CPU (`4 threads`) | 61.362 ms | 10.4751 | 10.8913 | 157.89 | 0.0 | 1.000000 | `true` |
+| Local RTX 4050 (`CUDA 13`) | 46.406 ms | 1.7115 | 2.8334 | 908.43 | 1.60e-03 | 0.99999993 | `true` |
+
+Key takeaways:
+- On `resnet_tiny.onnx` (`1x3x16x16`), CUDA kernel launch overhead and host-device transfer dominate `p50`/`p95`, so CPU is faster.
+- On `ResNet-18` (`1x3x224x224`), RTX 4050 CUDA is **6.1x faster on `p50`** (`1.71 ms` vs `10.48 ms`) and **3.8x faster on `p95`** (`2.83 ms` vs `10.89 ms`).
+- `ResNet-18` shows real cross-backend numerical drift (`max_abs_err = 1.60e-03`) between CPU and cuDNN kernels, still well within the `1e-2` gate threshold with `0.99999993` cosine similarity and matching top-1 class.
+- CUDA/cuDNN context allocation accounts for the ~`880-908 MB` host RSS.
+
+## Verification & Tests
+
+Run the full unit and native runner integration suite:
+
+```bash
+python -m pytest -v
 ```
 
-## Build
+Latest local result: **`23 passed in 0.28s`**. Coverage includes:
+
+| Area | Tests | What Is Verified |
+| :--- | ---: | :--- |
+| Drift math (`gate/drift.py`) | 5 | Identical vectors, spike + top-1 flip, zero vectors, shape mismatch, bad float32 byte alignment |
+| Gate thresholds & CLI (`gate/gate.py`) | 9 | Pass within limits, exit `2` latency, exit `3` drift (`max_abs_err`, cosine, top-1), exit `4` memory, exit `5` bad/missing/negative schema, Markdown table output |
+| C++ runner integration (`ov_ort_runner`) | 9 | End-to-end CPU run & JSON schema, malformed shape fixture (exit `5`), missing model (exit `5`), mismatched `--ref-output` (exit `5`), disabled OpenVINO EP (exit `5`), invalid CLI args (exit `5`) |
+
+## Quick Start
+
+### 1. Build
 
 Requires CMake >= 3.16, a C++17 compiler, and the ONNX Runtime C++ SDK.
 
@@ -107,16 +103,6 @@ cmake -B build \
   -DONNXRUNTIME_ROOT=/path/to/onnxruntime-with-openvino \
   -DENABLE_OPENVINO=ON
 cmake --build build -j
-```
-
-## Usage
-
-### 1. Generate Fixtures (Optional)
-
-Fixtures are already committed. To regenerate them deterministically (requires `onnx` and `numpy`):
-
-```bash
-python scripts/generate_fixtures.py
 ```
 
 ### 2. Run the C++ Runner
@@ -145,9 +131,7 @@ python scripts/generate_fixtures.py
   --out candidate.json
 ```
 
-Pass `--provider cuda` (when built with `-DENABLE_CUDA=ON`) or `--provider openvino --cache-dir .ov_cache` (when built with `-DENABLE_OPENVINO=ON`).
-
-If you use CUDA libraries installed via Python wheels (without a system CUDA Toolkit on `PATH`), point `LD_LIBRARY_PATH` at those libraries before running `--provider cuda`:
+For CUDA using Python-installed CUDA wheels (no system CUDA Toolkit on `PATH`):
 
 ```bash
 NV_LIBS=$(python -c "import glob, os, site; sp=site.getsitepackages()[0]; print(':'.join(sorted(glob.glob(os.path.join(sp, 'nvidia', '*', 'lib')))))")
@@ -159,6 +143,12 @@ LD_LIBRARY_PATH="$NV_LIBS" ./build/ov_ort_runner \
   --out candidate_cuda.json
 ```
 
+To reproduce the `ResNet-18` benchmark locally:
+
+```bash
+python scripts/export_resnet18.py --out-dir /tmp/ov_bench
+```
+
 ### 3. Run the Regression Gate
 
 ```bash
@@ -167,10 +157,12 @@ python -m gate.gate \
   --candidate candidate.json
 ```
 
-### 4. Run Tests
+### 4. Regenerate Smoke Fixtures (Optional)
+
+Small smoke fixtures are already committed. To regenerate them (requires `onnx` and `numpy`):
 
 ```bash
-python -m pytest -v
+python scripts/generate_fixtures.py
 ```
 
 ## JSON Report Schema
@@ -204,7 +196,7 @@ python -m pytest -v
 }
 ```
 
-When `--ref-output` is omitted, the `correctness` fields are emitted as `null`.
+When `--ref-output` is omitted, `correctness` fields are emitted as `null`.
 
 ## Exit Codes & Default Thresholds
 
@@ -216,7 +208,33 @@ When `--ref-output` is omitted, the `correctness` fields are emitted as `null`.
 | Memory spike | `peak_rss_mb <= baseline * 1.25` | `4` | Peak host RSS grew beyond 25% |
 | Malformed input | Invalid shape, missing file, bad JSON, disabled EP | `5` | Controlled validation failure |
 
+## Repository Layout
+
+```text
+CMakeLists.txt                       # C++17 build; optional CUDA/OpenVINO flags
+runner/
+  main.cpp                           # CLI, EP setup, warmup/timed loop, JSON report
+  metrics.hpp                        # Monotonic timer, percentiles, peak RSS, drift math
+gate/
+  gate.py                            # Baseline vs candidate diff & exit-code gate
+  drift.py                           # Float32 tensor loader & drift formulas
+scripts/
+  generate_fixtures.py               # Deterministic smoke fixture & malformed generator
+  export_resnet18.py                 # Local ResNet-18 (224x224) benchmark exporter
+fixtures/
+  models/resnet_tiny.onnx            # Small residual Conv/Add/Relu/GAP/Gemm model
+  inputs/sample_01.bin               # Golden float32 input [1,3,16,16]
+  inputs/malformed_shape.bin         # Intentionally wrong element count [1,16]
+  inputs/ref_output_cpu.bin          # Golden CPU float32 output [1,10]
+  baselines/baseline_cpu.json        # Local CPU reference report
+  baselines/baseline_ci_cpu.json     # GitHub Actions ubuntu-latest reference report
+tests/
+  test_gate.py                       # 23 unit & runner integration tests
+.github/workflows/gate.yml           # CPU-only GitHub Actions CI workflow
+```
+
 ## Notes
 
-- On shared CI runners, microsecond-scale timings for tiny models can exceed a tight 15% p95 margin compared to a local baseline. Override tolerances with `--max-latency-ratio` / `--max-rss-ratio` only when intentionally calibrating for a specific runner class.
-- CUDA and OpenVINO execution paths are optional and only execute when compiled with their respective CMake flags and run on matching hardware.
+- OpenVINO EP is compile-time gated (`-DENABLE_OPENVINO=ON`) and not yet benchmarked on Intel hardware.
+- On shared CI runners, microsecond-scale `p95` timing for tiny models varies across VM SKUs. `gate.yml` compares against `baseline_ci_cpu.json` with `--max-latency-ratio 2.0`, while `gate/gate.py` defaults to `1.15` for dedicated hardware.
+- Large benchmark weights (`ResNet-18`, 45 MB) are generated via `scripts/export_resnet18.py` rather than committed, keeping repository clones and CI fast.

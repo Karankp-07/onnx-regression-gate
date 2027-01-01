@@ -199,3 +199,144 @@ def test_runner_openvino_flag_gated_exits_5() -> None:
         pytest.skip("ov_ort_runner was built with OpenVINO enabled")
     assert proc.returncode == EXIT_MALFORMED_INPUT
     assert "OpenVINO Execution Provider is disabled" in proc.stderr
+
+
+def test_runner_cpu_emits_valid_schema(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    runner = repo_root / "build" / "ov_ort_runner"
+    if not runner.is_file():
+        pytest.skip("ov_ort_runner binary not built")
+
+    out_json = tmp_path / "candidate.json"
+    proc = subprocess.run(
+        [
+            str(runner),
+            "--model", str(repo_root / "fixtures" / "models" / "resnet_tiny.onnx"),
+            "--input", str(repo_root / "fixtures" / "inputs" / "sample_01.bin"),
+            "--provider", "cpu",
+            "--warmup", "5",
+            "--iters", "20",
+            "--threads", "2",
+            "--ref-output", str(repo_root / "fixtures" / "inputs" / "ref_output_cpu.bin"),
+            "--out", str(out_json),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == EXIT_OK, proc.stderr
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+
+    for key in ("metadata", "timing_ms", "memory", "correctness", "status"):
+        assert key in report
+    assert report["status"] == "OK"
+    assert report["metadata"]["provider"] == "cpu"
+    assert report["timing_ms"]["p50"] <= report["timing_ms"]["p95"]
+    assert report["memory"]["peak_rss_mb"] > 0.0
+    assert report["correctness"]["max_abs_err"] == 0.0
+    assert report["correctness"]["cosine_similarity"] == pytest.approx(1.0)
+    assert report["correctness"]["top1_match"] is True
+
+
+def test_runner_missing_model_exits_5(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    runner = repo_root / "build" / "ov_ort_runner"
+    if not runner.is_file():
+        pytest.skip("ov_ort_runner binary not built")
+
+    proc = subprocess.run(
+        [
+            str(runner),
+            "--model", str(tmp_path / "does_not_exist.onnx"),
+            "--input", str(repo_root / "fixtures" / "inputs" / "sample_01.bin"),
+            "--out", str(tmp_path / "out.json"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == EXIT_MALFORMED_INPUT
+    assert "Model file not found" in proc.stderr
+
+
+def test_runner_wrong_ref_output_size_exits_5(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    runner = repo_root / "build" / "ov_ort_runner"
+    if not runner.is_file():
+        pytest.skip("ov_ort_runner binary not built")
+
+    bad_ref = tmp_path / "bad_ref.bin"
+    np.zeros(4, dtype=np.float32).tofile(bad_ref)
+
+    proc = subprocess.run(
+        [
+            str(runner),
+            "--model", str(repo_root / "fixtures" / "models" / "resnet_tiny.onnx"),
+            "--input", str(repo_root / "fixtures" / "inputs" / "sample_01.bin"),
+            "--warmup", "1",
+            "--iters", "2",
+            "--ref-output", str(bad_ref),
+            "--out", str(tmp_path / "out.json"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == EXIT_MALFORMED_INPUT
+    assert "mismatch" in proc.stderr.lower()
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--warmup", "-1"],
+        ["--iters", "0"],
+        ["--threads", "0"],
+        ["--provider", "tpu"],
+    ],
+)
+def test_runner_bad_cli_args_exits_5(tmp_path: Path, extra_args: list[str]) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    runner = repo_root / "build" / "ov_ort_runner"
+    if not runner.is_file():
+        pytest.skip("ov_ort_runner binary not built")
+
+    proc = subprocess.run(
+        [
+            str(runner),
+            "--model", str(repo_root / "fixtures" / "models" / "resnet_tiny.onnx"),
+            "--input", str(repo_root / "fixtures" / "inputs" / "sample_01.bin"),
+            "--out", str(tmp_path / "out.json"),
+            *extra_args,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == EXIT_MALFORMED_INPUT
+
+
+def test_gate_cli_pass_prints_markdown_table(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base_path = tmp_path / "base.json"
+    cand_path = tmp_path / "cand.json"
+    report = _sample_report()
+    base_path.write_text(json.dumps(report), encoding="utf-8")
+    cand_path.write_text(json.dumps(report), encoding="utf-8")
+
+    code = gate_main(["--baseline", str(base_path), "--candidate", str(cand_path)])
+    captured = capsys.readouterr()
+    assert code == EXIT_OK
+    assert "| Metric | Baseline | Candidate |" in captured.out
+    assert "PASS" in captured.out
+
+
+def test_gate_rejects_invalid_schema_values(tmp_path: Path) -> None:
+    base_path = tmp_path / "base.json"
+    cand_path = tmp_path / "cand.json"
+    base = _sample_report()
+    bad = copy.deepcopy(base)
+    bad["timing_ms"]["p95"] = -1.0
+    base_path.write_text(json.dumps(base), encoding="utf-8")
+    cand_path.write_text(json.dumps(bad), encoding="utf-8")
+
+    assert gate_main(["--baseline", str(base_path), "--candidate", str(cand_path)]) == EXIT_MALFORMED_INPUT
